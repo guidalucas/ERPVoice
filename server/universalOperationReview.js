@@ -31,6 +31,8 @@ const valueText=value=>value===null ? 'Sin valor' : typeof value==='boolean' ? v
 const attributeLines=attributes=>Object.entries(attributes).map(([key,value])=>`${key}: ${value.state==='known' ? valueText(value.value) : ({unknown:'Desconocido',not_applicable:'No corresponde',missing:'Falta informar'}[value.state])}${value.unit ? ` ${value.unit}` : ''} (${value.type})`);
 export function buildUniversalOperationReview(plan,catalog) {
   const maps=Object.fromEntries(['products','clients','proveedores','pedidos'].map(key=>[key,new Map(catalog[key].map(row=>[row.id,row]))]));
+  const archived=new Map((catalog.inactiveProducts??[]).map(row=>[row.id,row]));
+  const reactivations=new Set(plan.actions.filter(action=>action.reactivate).map(action=>action.itemId));
   const createdClients=new Map(plan.actions.filter(action=>action.type==='client.create').map(action=>[action.itemId,action.name]));
   const createdSuppliers=new Map(plan.actions.filter(action=>action.type==='supplier.create').map(action=>[action.itemId,action.name]));
   const createdProducts=new Map(plan.actions.filter(action=>action.target?.kind==='new').map(action=>[action.itemId,action.target.sku]));
@@ -49,12 +51,19 @@ export function buildUniversalOperationReview(plan,catalog) {
     if (action.type.startsWith('stock.') || action.type.startsWith('sku.')) {
       const current=action.target.kind==='existing' ? maps.products.get(action.target.skuId) : action.target.kind==='created' ? createdProducts.get(action.target.itemId) : action.target.sku;
       name=current.name;
-      if(action.target.kind==='created') details.push('Producto nuevo: alta incluida en esta propuesta.');
+      if(action.target.kind==='created') details.push(reactivations.has(action.target.itemId)?'Producto reactivado: recuperación incluida en esta propuesta.':'Producto nuevo: alta incluida en esta propuesta.');
       details.push(...fields(Object.fromEntries(['productType','productModel','size','unit','family'].filter(key=>current[key]!=null).map(key=>[key,current[key]]))));
       details.push(...attributeLines(current.attributes ?? {}).map(line=>`Atributo ${line}`));
       if (action.target.kind==='existing') details.push(`Existencias observadas: ${current.stockAvailable} disponibles; ${current.stockReserved} reservadas.`,`Precio de catálogo observado: ${current.price} ${current.priceCurrency}.`);
       if (action.quantity) details.push(`Cantidad: ${action.quantity.value} ${action.quantity.unit}.`);
-      if (action.initialStock) details.push(`Existencias iniciales: ${action.initialStock.available} disponibles; ${action.initialStock.reserved} reservadas.`);
+      if (action.reactivate) {
+        const previous=archived.get(action.reactivate.skuId);
+        details.push('Estado solicitado: desactivado → activo; se conservan el producto y su historial.',
+          `Existencias conservadas: ${previous.stockAvailable} disponibles; ${previous.stockReserved} reservadas.`,
+          `Unidades a sumar: ${action.initialStock.available} disponibles; ${action.initialStock.reserved} reservadas.`,
+          `Existencias resultantes: ${previous.stockAvailable+action.initialStock.available} disponibles; ${previous.stockReserved+action.initialStock.reserved} reservadas.`);
+        if(!action.price) details.push(`Precio conservado: ${previous.price} ${previous.priceCurrency}.`);
+      } else if (action.initialStock) details.push(`Existencias iniciales: ${action.initialStock.available} disponibles; ${action.initialStock.reserved} reservadas.`);
       if (action.balances) details.push(...fields(action.balances).map(line=>`Saldo solicitado · ${line}`));
       if (action.changes) details.push(...fields(action.changes).map(line=>`Cambio · ${line}`));
       if (action.price) details.push(`Precio solicitado: ${action.price.amount} ${action.price.currency}; política: ${{initialize:'inicializar',set:'reemplazar',preserve:'conservar'}[action.price.policy]}.`);
@@ -81,6 +90,6 @@ export function buildUniversalOperationReview(plan,catalog) {
       if (action.reconciliation) details.push(...fields(Object.fromEntries(Object.entries(action.reconciliation).filter(([key])=>!['expectedProductRevision','expectedFingerprint'].includes(key)))));
     }
     if (action.reason) details.push(`Motivo: ${action.reason}`);
-    return {itemId:action.itemId,title:`${verbs[action.type]} · ${name}`,details};
+    return {itemId:action.itemId,title:`${action.reactivate?'Reactivación de producto':verbs[action.type]} · ${name}`,details};
   });
 }

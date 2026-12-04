@@ -49,6 +49,49 @@ export async function runUniversalMetaChecks({ db, sql, check }) {
     return result;
   };
 
+  await check('universal meta: ordinary chat reactivates a pending archived receipt after explicit review and confirmation exactly once',async()=>{
+    const name=`Camiseta Boca titular 2026 jugador ${id()}`;
+    const sku={name,productType:'Camiseta',productModel:name,size:'L',unit:'unit',attributes:{}};
+    const product=await db.createProductRecord({...sku,stockAvailable:3,price:65000,priceCurrency:'ARS'},owner,{operationId:id()});
+    await db.executeInventoryOperation({contractVersion:1,businessId:owner,operationId:id(),actions:[{itemId:'archive',type:'sku.deactivate',target:{kind:'existing',skuId:product.id,expectedRevision:product.revision},reason:'Fixture de reactivación por chat'}]},
+      {...context,permissions:['inventory:deactivate']});
+    const before=await state(),ordinary=(request,complete=forbidden)=>db.processMetaUniversalMessage(request,{ordinary:true,complete});
+    const original=`Ingresá una camiseta ${name} talle L`;
+    const receipt={itemId:'receipt-L',type:'stock.receive',target:{kind:'new',sku},quantity:{value:1,unit:'unit'}};
+    const pending=await ordinary(input(original),provider(proposal([receipt],original)).complete);
+    assert.equal(pending.status,'awaiting_clarification');assert.match(pending.replyText,/reactivarlo.*chat/);
+    assert.deepEqual(await state(),before);
+    const reply='Sí, reactivala y sumá esa unidad.';
+    const restore={itemId:'receipt-L',type:'sku.create',target:{kind:'new',sku},reactivate:{skuId:product.id},initialStock:{available:1,reserved:0},reason:'Reactivación e ingreso solicitados'};
+    const ready=await ordinary(input(reply),async options=>{
+      const supplied=JSON.parse(options.messages[1].content);
+      assert.equal(supplied.latestClarification.answer,reply);
+      assert.ok(supplied.catalog.inactiveProducts.some(row=>row.id===product.id));
+      return proposal([restore],reply);
+    });
+    assert.equal(ready.status,'awaiting_confirmation',ready.replyText);assert.equal(ready.draftId,pending.draftId);
+    assert.match(ready.replyText,/Reactivación de producto/);assert.match(ready.replyText,/Existencias conservadas: 3/);
+    assert.match(ready.replyText,/Unidades a sumar: 1/);assert.match(ready.replyText,/Existencias resultantes: 4/);
+    assert.match(ready.replyText,/Precio conservado: 65000 ARS/);assert.deepEqual(await state(),before);
+    const correction='Que sean dos unidades nuevas.';
+    const corrected=await ordinary(input(correction),async options=>{
+      assert.deepEqual(JSON.parse(options.messages[1].content).previousActions[0].reactivate,{skuId:product.id});
+      return {ok:true,json:{contractVersion:1,kind:'patch',patches:[{itemId:restore.itemId,changes:{initialStock:{available:2}}}],evidence:[{itemId:restore.itemId,quote:correction}]}};
+    });
+    assert.equal(corrected.status,'awaiting_confirmation',corrected.replyText);assert.match(corrected.replyText,/Existencias resultantes: 5/);
+    const confirmRequest=input('Confirmar');
+    const results=await Promise.all([ordinary(confirmRequest),ordinary(confirmRequest)]);
+    assert.deepEqual(results[0],results[1]);assert.equal(results[0].status,'applied',results[0].replyText);
+    assert.match(results[0].replyText,/Producto reactivado:.*Disponible: 5/);
+    const after=await state();
+    const saved=after.products.find(row=>row.id===product.id);
+    assert.equal(saved.inventory_status,'active');assert.equal(Number(saved.stock_available),5);assert.equal(Number(saved.price),65000);
+    assert.equal(after.products.filter(row=>row.name===name).length,1);
+    const movement=after.inventory_movements.filter(row=>row.sku_id===product.id&&Number(row.delta_available)===2);
+    assert.equal(movement.length,1);assert.equal(after.inventory_movements.length,before.inventory_movements.length+1);
+    assert.deepEqual(await ordinary(confirmRequest),results[0]);assert.deepEqual(await state(),after);
+  });
+
   await check('universal meta: new-client order resolves a bare size reply, reviews both actions and confirms them once',async()=>{
     const ordinary=(request,complete=forbidden)=>db.processMetaUniversalMessage(request,{ordinary:true,complete});
     const original='Me pidieron la camiseta blanca de boca, tercera equipación. Me lo pidió Emiliano.';

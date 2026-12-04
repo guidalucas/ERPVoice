@@ -88,7 +88,7 @@ function inventoryReceipt(result) {
   return result.items.map(item=>{
     const name = `${inlineText(item.skuName)}${item.size ? ` (${inlineText(item.size)})` : ''}`;
     const stock = `Disponible: ${numberText(item.stockAvailable)}${item.stockReserved ? ` · reservado: ${numberText(item.stockReserved)}` : ''}`;
-    if (item.type === 'sku.create') return `Producto creado: ${name} · ${stock} · ${item.currency} ${numberText(item.price)}`;
+    if (item.type === 'sku.create') return `Producto ${item.reactivated?'reactivado':'creado'}: ${name} · ${stock} · ${item.currency} ${numberText(item.price)}`;
     if (item.type === 'sku.deactivate') return `Producto desactivado: ${name} · stock conservado: ${numberText(item.stockAvailable)}`;
     if (item.type === 'stock.adjust') return `Stock ajustado: ${name} · ${stock}`;
     if (item.type !== 'sku.update') {

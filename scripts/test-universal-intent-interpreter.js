@@ -149,7 +149,7 @@ test('archived variants block new receipts before confirmation without blocking 
   const blocked=await invoke(proposal([entry]),{catalog:snapshot});
   assert.equal(blocked.kind,'clarification',blocked.reason);
   assert.match(blocked.question,/River.*variante M.*desactivado/);
-  assert.match(blocked.question,/panel.*historial/);
+  assert.match(blocked.question,/chat.*historial/);
   assert.equal(blocked.plan,undefined);
   const otherSize=structuredClone(entry);otherSize.target.sku.size='L';
   const ready=await invoke(proposal([otherSize]),{catalog:snapshot});
@@ -182,6 +182,93 @@ test('archived catalog rows cannot reuse active IDs or contain active products',
     let calls=0;
     const result=await invoke(null,{catalog:{...catalog,inactiveProducts:[row]},complete:async()=>{calls++;return {ok:true,json:proposal()};}});
     assert.equal(result.kind,'invalid');assert.equal(result.reason,'INVALID_CATALOG');assert.equal(calls,0);
+  }
+});
+
+const chatReactivation=()=>{
+  const sku={name:'Camiseta Boca Juniors titular 2026 jugador',productType:'Camiseta',productModel:'Boca Juniors titular 2026 jugador',size:'L',unit:'unit',attributes:{}};
+  const archived={...sku,id:'archived-L',status:'inactive',revision:4,stockAvailable:3,stockReserved:1,price:65000,priceCurrency:'ARS'};
+  const text='Reactivá la camiseta Boca titular 2026 jugador talle L conservando su stock e historial.';
+  const action={itemId:'restore-L',type:'sku.create',target:{kind:'new',sku},reactivate:{skuId:archived.id},initialStock:{available:0,reserved:0},reason:'Reactivación solicitada'};
+  const snapshot={...catalog,inactiveProducts:[archived],moneyPolicy:{currency:'ARS',storageUnit:'major_integer',fractionDigits:2,revision:1}};
+  const auth={...revisionContext,permissions:[...revisionContext.permissions,'inventory:create']};
+  const response=entries=>({contractVersion:1,kind:'proposal',actions:entries,evidence:entries.map(({itemId})=>({itemId,quote:text}))});
+  return {sku,archived,text,action,snapshot,auth,response};
+};
+
+test('chat reactivation freezes the archived identity and preserves balances and price without implicit defaults',async()=>{
+  const f=chatReactivation(),before=structuredClone(f.snapshot);
+  const result=await invoke(f.response([f.action]),{sourceText:f.text,catalog:f.snapshot,context:f.auth});
+  assert.equal(result.kind,'ready',result.reason);assert.deepEqual(f.snapshot,before);
+  const action=result.plan.actions[0];
+  assert.deepEqual(action.reactivate,{skuId:f.archived.id,expectedRevision:4,expectedFingerprint:inventoryProductFingerprint(f.archived)});
+  assert.equal(action.price,undefined);
+  const effects=planInventoryOperation(result.plan,[f.archived]);
+  assert.equal(effects.changedProducts.length,1);assert.equal(effects.changedProducts[0].id,f.archived.id);
+  assert.equal(effects.changedProducts[0].status,'active');assert.equal(effects.changedProducts[0].stockAvailable,3);
+  assert.equal(effects.changedProducts[0].stockReserved,1);assert.equal(effects.changedProducts[0].price,65000);
+  assert.equal(effects.items[0].reactivated,true);assert.equal(effects.items[0].created,false);
+  assert.deepEqual(effects.movements.map(m=>[m.deltaAvailable,m.deltaReserved]),[[0,0]]);
+  const review=buildUniversalOperationReview(result.plan,f.snapshot);
+  assert.match(review[0].title,/Reactivación/);
+  assert.match(review[0].details.join('\n'),/Existencias conservadas: 3 disponibles; 1 reservadas/);
+  assert.match(review[0].details.join('\n'),/Unidades a sumar: 0 disponibles; 0 reservadas/);
+  assert.match(review[0].details.join('\n'),/Precio conservado: 65000 ARS/);
+  assert.doesNotMatch(JSON.stringify(review),/expectedRevision|expectedFingerprint|archived-L/);
+});
+
+test('reactivation quantities are added once and an explicit zero price remains a real correction',async()=>{
+  const f=chatReactivation();f.action.initialStock.available=1;f.action.price={amount:0,currency:'ARS',policy:'initialize'};
+  const result=await invoke(f.response([f.action]),{sourceText:f.text,catalog:f.snapshot,context:f.auth});
+  assert.equal(result.kind,'ready',result.reason);
+  const effect=planInventoryOperation(result.plan,[f.archived]);
+  assert.deepEqual([effect.changedProducts[0].stockAvailable,effect.changedProducts[0].stockReserved,effect.changedProducts[0].price],[4,1,0]);
+  assert.deepEqual(effect.movements.map(m=>[m.deltaAvailable,m.deltaReserved]),[[1,0]]);
+  const details=buildUniversalOperationReview(result.plan,f.snapshot)[0].details.join('\n');
+  assert.match(details,/Existencias resultantes: 4 disponibles; 1 reservadas/);assert.doesNotMatch(details,/Existencias iniciales|Precio conservado/);
+});
+
+test('reactivation rejects unknown or active IDs, altered identity, forged preconditions and missing permissions',async()=>{
+  for(const mutate of [f=>f.action.reactivate.skuId='other-tenant',f=>f.action.reactivate.skuId='sku',
+    f=>f.action.target.sku.size='M',f=>f.action.target.sku.extra='ignored?',
+    f=>f.action.reactivate.expectedRevision=4,f=>f.action.reactivate.expectedFingerprint='forged',
+    f=>f.auth.permissions=f.auth.permissions.filter(p=>p!=='inventory:update'),
+    f=>f.auth.permissions=f.auth.permissions.filter(p=>p!=='inventory:create')]) {
+    const f=chatReactivation();mutate(f);
+    const result=await invoke(f.response([f.action]),{sourceText:f.text,catalog:f.snapshot,context:f.auth});
+    assert.equal(result.kind,'invalid',JSON.stringify(result));
+  }
+});
+
+test('reactivation revisions omit model preconditions and retain the added units when correcting price',async()=>{
+  const f=chatReactivation();f.action.initialStock.available=1;
+  const initial=await invoke(f.response([f.action]),{sourceText:f.text,catalog:f.snapshot,context:f.auth});
+  const reply='Precio $70.000';
+  const data=patchResponse([{itemId:f.action.itemId,changes:{price:{amount:70000,currency:'ARS',policy:'initialize'}}}],reply);
+  const result=await revise(initial,data,reply,{catalog:f.snapshot,context:f.auth,complete:async options=>{
+    const request=JSON.parse(options.messages[1].content);
+    assert.deepEqual(request.previousActions[0].reactivate,{skuId:f.archived.id});
+    return {ok:true,json:data};
+  }});
+  assert.equal(result.kind,'ready',result.reason);assert.equal(result.plan.actions[0].initialStock.available,1);
+  assert.equal(planInventoryOperation(result.plan,[f.archived]).changedProducts[0].price,70000);
+});
+
+test('an older pending receipt can become a reactivation without losing another item or its evidence',async()=>{
+  const f=chatReactivation(),receipt={itemId:f.action.itemId,type:'stock.receive',target:f.action.target,quantity:{value:1,unit:'unit'}};
+  const initial=await invoke(proposal([actions[0],receipt]),{context:f.auth});
+  const reply='Reactivala y sumá la unidad del ingreso';f.action.initialStock.available=1;
+  const data={contractVersion:1,kind:'edit',edits:[{op:'replace',itemId:f.action.itemId,action:f.action}],evidence:[{itemId:f.action.itemId,quote:reply}]};
+  const result=await revise(initial,data,reply,{catalog:f.snapshot,context:f.auth});
+  assert.equal(result.kind,'ready',result.reason);assert.deepEqual(result.plan.actions[0],initial.plan.actions[0]);
+  assert.deepEqual(result.evidence[0],initial.evidence[0]);assert.equal(result.plan.actions[1].initialStock.available,1);
+});
+
+test('duplicate reactivations and balance overflow never become confirmable',async()=>{
+  for(const change of [f=>[f.action,{...f.action,itemId:'duplicate'}],f=>{f.action.initialStock.available=Number.MAX_SAFE_INTEGER;return [f.action];}]) {
+    const f=chatReactivation();
+    const result=await invoke(f.response(change(f)),{sourceText:f.text,catalog:f.snapshot,context:f.auth});
+    assert.equal(result.kind,'clarification',result.reason);assert.equal(result.plan,undefined);
   }
 });
 

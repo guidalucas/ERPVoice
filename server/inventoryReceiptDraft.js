@@ -3,7 +3,7 @@ import { productIdentity } from './inventoryOperations.js';
 
 const label = sku => `«${sku.name}»${sku.size ? ` (variante ${sku.size})` : ''}`;
 const priceLabel = price => price ? `${price.amount} ${price.currency} (${({initialize:'inicializar',set:'reemplazar',preserve:'conservar'})[price.policy]})` : 'sin precio solicitado';
-const inactiveQuestion = sku => `El producto ${label(sku)} ya existe, pero está desactivado. Para usarlo, cancelá este borrador y reactivá el producto desde el panel de inventario, conservando su stock e historial. Después volvé a enviar la operación. Si es otro producto, ¿qué característica lo diferencia?`;
+const inactiveQuestion = (sku,action) => `El producto ${label(sku)} ya existe, pero está desactivado. ¿Querés reactivarlo desde este chat conservando su stock e historial${action.type==='stock.receive' ? ` y sumar ${action.quantity.value} ${action.quantity.unit}` : ''}? Respondé «reactivalo» para preparar la propuesta, o indicá qué característica distingue al producto que buscabas.`;
 
 /** Normalize validated new-product receipts BEFORE freezing a conversation draft.
  * Exact domain identities only; never fuzzy matching or confirmation-time repair.
@@ -22,16 +22,25 @@ export function prepareInventoryReceiptDraft(plan, evidence, products, sourceTex
   let block = 0, mergedCount = 0;
   for (const action of plan.actions) {
     const selected = action.target?.kind === 'existing' ? byId.get(action.target.skuId) : null;
-    if (selected?.status === 'inactive') return { question: inactiveQuestion(selected) };
+    if (selected?.status === 'inactive') return { question: inactiveQuestion(selected,action) };
     if (action.type !== 'stock.receive' || action.target.kind === 'created') block++;
     if (!action.target || action.target.kind !== 'new' || !/^(stock\.|sku\.)/.test(action.type)) {
       actions.push(action);
       continue;
     }
     const sku = action.target.sku, identity = productIdentity(sku);
-    if (catalog.has(identity)) {
-      if (catalog.get(identity).status === 'inactive') return { question: inactiveQuestion(sku) };
+    const reactivation=action.reactivate && products.find(product=>product.id===action.reactivate.skuId);
+    if (reactivation && (reactivation.status!=='inactive'||productIdentity(reactivation)!==identity
+      ||products.filter(product=>productIdentity(product)===identity).length!==1)) {
+      return {question:`No encontré un único producto desactivado con la identidad de ${label(sku)}. ¿Qué producto querés reactivar?`};
+    }
+    if (catalog.has(identity) && !reactivation) {
+      if (catalog.get(identity).status === 'inactive') return { question: inactiveQuestion(catalog.get(identity),action) };
       return { question: `El producto ${label(sku)} ya existe en el inventario. ¿Querés sumar las unidades a ese producto en lugar de crear otro igual?` };
+    }
+    if (reactivation && (!Number.isSafeInteger(reactivation.stockAvailable+action.initialStock.available)
+      ||!Number.isSafeInteger(reactivation.stockReserved+action.initialStock.reserved))) {
+      return {question:`La cantidad resultante de ${label(sku)} supera el máximo admitido. ¿Cuántas unidades querés sumar al reactivarlo?`};
     }
     const prior = seen.get(identity);
     if (prior) {

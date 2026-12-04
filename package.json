@@ -19,6 +19,7 @@
     "measure:catalog": "node scripts/measure-catalog-performance.mjs",
     "test:commerce:minimal-publication": "node scripts/test-catalog-minimal-publication.mjs",
     "test:chat-feedback": "node --test scripts/test-meta-processing-acknowledgement.js scripts/test-universal-meta-operations.js scripts/test-meta-audio-boundary.js",
+    "test:chat-reactivation:postgres": "node scripts/test-chat-reactivation-postgres.js",
     "test:studio:deployment": "npm run build && node scripts/test-studio-deployment.mjs",
     "test:studio:pending": "node scripts/test-studio-pending-groups.mjs",
     "test:studio:attach-publication": "node scripts/test-studio-attach-publication.mjs",

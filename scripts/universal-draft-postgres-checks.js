@@ -39,7 +39,7 @@ export async function runUniversalDraftChecks({ db, sql, check }) {
     const before=await state();
     const preview=await prepare({requestId:id(),text},provider(model(entries)));
     assert.equal(preview.status,'awaiting_clarification');assert.equal(preview.plan,undefined);
-    assert.match(preview.question,/variante L.*desactivado/);assert.match(preview.question,/panel/);
+    assert.match(preview.question,/variante L.*desactivado/);assert.match(preview.question,/reactivarlo.*chat/);
     assert.deepEqual(await state(),before);
     await assert.rejects(confirm(preview),error=>error.code==='DRAFT_NOT_READY');
     const onlyS=await prepare({requestId:id(),text},provider(model(entries.slice(0,1))));
@@ -69,6 +69,32 @@ export async function runUniversalDraftChecks({ db, sql, check }) {
     const applied=await confirm(corrected,ctx);
     assert.equal(applied.status,'applied');
     assert.equal(Number((await state()).products.find(row=>row.id===product.id).stock_available),6);
+  });
+
+  await check('universal draft: zero-addition reactivation preserves stock while cancellation, stale review and expiry write nothing',async()=>{
+    const ctx={...context(),permissions:['inventory:create','inventory:update']};
+    for(const mode of ['confirm','cancel','stale','expired']) {
+      const sku={name:`Reactivación ${mode} ${id()}`,size:'L',unit:'unit',attributes:{}};
+      const product=await db.createProductRecord({...sku,stockAvailable:3,price:65000,priceCurrency:'ARS'},owner,{operationId:id()});
+      await sql.query("UPDATE products SET inventory_status='inactive',inventory_revision=inventory_revision+1 WHERE owner_phone=$1 AND id=$2",[owner,product.id]);
+      const source=`Reactivá ${sku.name} conservando el stock.`;
+      const item={itemId:'restore',type:'sku.create',target:{kind:'new',sku},reactivate:{skuId:product.id},initialStock:{available:0,reserved:0},reason:'Recuperación solicitada'};
+      const preview=await prepare({requestId:id(),text:source},provider(model([item],source)),ctx);
+      assert.equal(preview.status,'awaiting_confirmation');assert.equal(preview.plan.actions[0].price,undefined);
+      if(mode==='stale') await sql.query('UPDATE products SET inventory_revision=inventory_revision+1 WHERE owner_phone=$1 AND id=$2',[owner,product.id]);
+      if(mode==='expired') await sql.query("UPDATE universal_drafts SET expires_at=NOW()-INTERVAL '1 minute' WHERE owner_phone=$1 AND draft_id=$2",[owner,preview.draftId]);
+      const before=await state();
+      if(mode==='cancel') await db.cancelUniversalDraft(preview.draftId,confirmation(preview),ctx);
+      else if(mode==='stale'||mode==='expired') await assert.rejects(confirm(preview,ctx),error=>error.code===(mode==='stale'?'REVISION_MISMATCH':'DRAFT_EXPIRED'));
+      else {
+        const result=await confirm(preview,ctx);
+        assert.equal(result.result.domainResult.items[0].reactivated,true);
+        const row=(await state()).products.find(row=>row.id===product.id);
+        assert.equal(row.inventory_status,'active');assert.equal(Number(row.stock_available),3);assert.equal(Number(row.price),65000);
+        const after=await state();assert.deepEqual(await confirm(preview,ctx),result);assert.deepEqual(await state(),after);
+      }
+      if(mode!=='confirm') assert.deepEqual(await state(),before);
+    }
   });
 
   await check('universal draft: ready mixed preview is effect free and concurrent confirmation stores exact effects and frozen receipts once', async () => {

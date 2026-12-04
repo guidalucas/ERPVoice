@@ -18,7 +18,7 @@ test('every operation rejection gives a cause and a concrete next action without
     ['REVISION_MISMATCH', /datos cambiaron/, /valores actuales/],
     ['INSUFFICIENT_STOCK', /no hay suficientes unidades/, /stock actual/],
     ['SKU_NOT_FOUND', /no existe o no pertenece/, /nombre exacto/],
-    ['SKU_INACTIVE', /desactivado/, /reactivá.*panel.*historial/],
+    ['SKU_INACTIVE', /desactivado/, /reactivar.*chat.*historial/],
     ['SKU_HAS_RESERVATIONS', /unidades reservadas/, /resolvelas/],
     ['PAYMENT_EXCEEDS_DEBT', /supera la deuda/, /consultá su saldo/],
     ['CLIENT_HAS_BALANCE', /tiene saldo/, /resolvé o transferí/],
@@ -227,6 +227,12 @@ test('short receipts omit zero reservations and internal revisions and format am
   const output = universalMetaReceiptReply({ items: [{ type: 'sku.create', skuName: 'Taladro', size: '650 W', stockAvailable: 3, stockReserved: 0, price: 65000, currency: 'ARS', revision: 99 }] });
   assert.match(output, /Producto creado: Taladro \(650 W\) · Disponible: 3 · ARS 65\.000/);
   assert.doesNotMatch(output, /reservado|revisión|99|Entendí/);
+});
+
+test('reactivation receipts distinguish recovery from creation and show the final preserved stock',()=>{
+  const output=universalMetaReceiptReply({items:[{type:'sku.create',reactivated:true,skuName:'Camiseta Boca',size:'L',stockAvailable:4,stockReserved:1,price:65000,currency:'ARS'}]});
+  assert.match(output,/Producto reactivado: Camiseta Boca \(L\).*Disponible: 4.*reservado: 1.*65\.000/);
+  assert.doesNotMatch(output,/Producto creado/);
 });
 
 test('cancelled preview is clear and applied preview reuses its persisted receipt', () => {
