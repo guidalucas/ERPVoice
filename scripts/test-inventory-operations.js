@@ -41,6 +41,12 @@ assert.equal(added.changedProducts[0].unit, 'unit');
 assert.equal(added.items[0].created, true);
 throws(() => planInventoryReceipt(plan([newAction('a'), newAction('b')]), [], { createId: () => 'id' }), 'DUPLICATE_SKU_IDENTITY');
 throws(() => planInventoryReceipt(plan([newAction('a', { name: product().name })]), products, { createId: () => 'id' }), 'DUPLICATE_SKU_IDENTITY');
+assert.throws(() => planInventoryReceipt(plan([newAction('a', { name: product().name })]), [product({ status: 'inactive' })], { createId: () => 'id' }), error => {
+  assert.equal(error.code, 'SKU_INACTIVE');
+  assert.equal(error.details.inactiveProduct.id, 'sku');
+  assert.equal(error.details.inactiveProduct.stockAvailable, 3);
+  return true;
+});
 throws(() => planInventoryReceipt(plan(), [product({ stockAvailable: Number.MAX_SAFE_INTEGER })]), 'STOCK_OVERFLOW');
 throws(() => planInventoryReceipt(plan(), [product({ unit: 'kg' })]), 'UNIT_MISMATCH');
 throws(() => planInventoryReceipt(plan(), [product({ status: 'inactive' })]), 'SKU_INACTIVE');

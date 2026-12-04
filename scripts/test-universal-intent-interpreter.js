@@ -142,6 +142,64 @@ test('new receipt matching an existing exact identity asks to use that variant i
   assert.equal(result.plan,undefined);
 });
 
+test('archived variants block new receipts before confirmation without blocking other sizes',async()=>{
+  const entry=repeatedNewReceipts()[0];
+  const archived={...catalog.products[0],...entry.target.sku,id:'archived',status:'inactive'};
+  const snapshot={...catalog,inactiveProducts:[archived]};
+  const blocked=await invoke(proposal([entry]),{catalog:snapshot});
+  assert.equal(blocked.kind,'clarification',blocked.reason);
+  assert.match(blocked.question,/River.*variante M.*desactivado/);
+  assert.match(blocked.question,/panel.*historial/);
+  assert.equal(blocked.plan,undefined);
+  const otherSize=structuredClone(entry);otherSize.target.sku.size='L';
+  const ready=await invoke(proposal([otherSize]),{catalog:snapshot});
+  assert.equal(ready.kind,'ready',ready.reason);
+  const effect=planInventoryOperation(ready.plan,[archived],{createId:()=> 'new-L'});
+  assert.equal(effect.changedProducts[0].size,'L');
+  assert.equal(archived.status,'inactive');
+});
+
+test('a model-selected archived target asks for reactivation rather than offering a stock change',async()=>{
+  const entry={...actions[0],target:{kind:'existing',skuId:'archived'}};
+  const snapshot={...catalog,inactiveProducts:[{...catalog.products[0],id:'archived',status:'inactive'}]};
+  const result=await invoke(proposal([entry]),{catalog:snapshot});
+  assert.equal(result.kind,'clarification',result.reason);
+  assert.match(result.question,/desactivado/);assert.equal(result.plan,undefined);
+});
+
+test('correcting only the price cannot hide an archived identity in an older pending draft',async()=>{
+  const entry=repeatedNewReceipts()[0];
+  const initial=await invoke(proposal([entry]),{context:revisionContext});
+  const snapshot={...catalog,inactiveProducts:[{...catalog.products[0],...entry.target.sku,id:'archived',status:'inactive'}]};
+  const reply='Precio $65.000';
+  const result=await revise(initial,patchResponse([{itemId:entry.itemId,changes:{price:{amount:65000}}}],reply),reply,{catalog:snapshot});
+  assert.equal(result.kind,'clarification',result.reason);assert.match(result.question,/desactivado/);
+  assert.deepEqual(result.plan,initial.plan);assert.deepEqual(result.evidence,initial.evidence);
+});
+
+test('archived catalog rows cannot reuse active IDs or contain active products',async()=>{
+  for(const row of [{...catalog.products[0],status:'inactive'},{...catalog.products[0],id:'archived',status:'active'}]) {
+    let calls=0;
+    const result=await invoke(null,{catalog:{...catalog,inactiveProducts:[row]},complete:async()=>{calls++;return {ok:true,json:proposal()};}});
+    assert.equal(result.kind,'invalid');assert.equal(result.reason,'INVALID_CATALOG');assert.equal(calls,0);
+  }
+});
+
+test('inventory queries during a correction preserve the pending plan and do not expose archived stock as active',async()=>{
+  const initial=await invoke(proposal([actions[0]]),{context:revisionContext});
+  const reply='Consultá el inventario';
+  const snapshot={...catalog,products:[{...catalog.products[0],price:65,priceCurrency:'ARS'}],
+    inactiveProducts:[{...catalog.products[0],id:'archived',name:'Producto archivado',status:'inactive'}]};
+  const query={contractVersion:1,kind:'query',queries:[{itemId:'query',type:'inventory.query',selector:{kind:'all'}}],evidence:[{itemId:'query',quote:reply}]};
+  const result=await revise(initial,query,reply,{catalog:snapshot,context:{...revisionContext,permissions:[...revisionContext.permissions,'inventory:read']}});
+  assert.equal(result.kind,'clarification',result.reason);
+  assert.deepEqual(result.plan,initial.plan);assert.deepEqual(result.evidence,initial.evidence);
+  assert.match(result.question,/Producto/);assert.doesNotMatch(result.question,/Producto archivado/);
+  assert.match(result.question,/borrador/);
+  const forbidden=await revise(initial,query,reply,{catalog:snapshot});
+  assert.equal(forbidden.kind,'invalid');assert.equal(forbidden.reason,'FORBIDDEN');
+});
+
 test('correcting the consolidated quantity preserves its item ID, other variants and evidence',async()=>{
   const entries=repeatedNewReceipts();entries[1].target.sku.size='L';
   const initial=await invoke(proposal(entries),{context:revisionContext});

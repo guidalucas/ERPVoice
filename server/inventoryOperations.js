@@ -256,7 +256,7 @@ export function planInventoryOperation(input, products, { createId, familySchema
         if (!product || identical.length !== 1 || identical[0].id !== product.id || product.status !== 'inactive') fail('REVISION_MISMATCH', 'El producto desactivado cambió. Revisá el alta nuevamente.');
         if ((product.revision ?? 0) !== action.reactivate.expectedRevision || inventoryProductFingerprint(product) !== action.reactivate.expectedFingerprint) fail('REVISION_MISMATCH', 'El producto desactivado cambió desde la revisión.');
         reactivated = true;
-      } else if (action.type === 'sku.create' && inactive.length) {
+      } else if (inactive.length) {
         const entry = inactive[0];
         fail('SKU_INACTIVE', 'Ya existe un producto desactivado con esa identidad; no creé otro producto.', identical.length === 1 ? {
           inactiveProduct: { id: entry.id, name: entry.name, size: entry.size ?? null, status: 'inactive',

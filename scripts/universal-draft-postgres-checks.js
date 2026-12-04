@@ -30,6 +30,47 @@ export async function runUniversalDraftChecks({ db, sql, check }) {
   };
   const laterStock = (product) => db.executeInventoryOperation({ contractVersion: 1, businessId: owner, operationId: id(), actions: [{ itemId: 'later', type: 'stock.receive', target: { kind: 'existing', skuId: product.id }, quantity: { value: 1, unit: 'unit' } }] }, context());
 
+  await check('universal draft: archived L prevents a confirmable S/M/L receipt before any stock changes', async () => {
+    const name=`Camiseta Boca Juniors titular 2026 jugador ${id()}`;
+    const product=await db.createProductRecord({name,productType:'Camiseta',productModel:name,size:'L',stockAvailable:1,price:65000},owner,{operationId:id()});
+    await sql.query("UPDATE products SET inventory_status='inactive' WHERE owner_phone=$1 AND id=$2",[owner,product.id]);
+    const entries=['S','M','L'].map(size=>({itemId:`receipt-${size}`,type:'stock.receive',
+      target:{kind:'new',sku:{name,productType:'Camiseta',productModel:name,size,unit:'unit'}},quantity:{value:1,unit:'unit'}}));
+    const before=await state();
+    const preview=await prepare({requestId:id(),text},provider(model(entries)));
+    assert.equal(preview.status,'awaiting_clarification');assert.equal(preview.plan,undefined);
+    assert.match(preview.question,/variante L.*desactivado/);assert.match(preview.question,/panel/);
+    assert.deepEqual(await state(),before);
+    await assert.rejects(confirm(preview),error=>error.code==='DRAFT_NOT_READY');
+    const onlyS=await prepare({requestId:id(),text},provider(model(entries.slice(0,1))));
+    assert.equal(onlyS.status,'awaiting_confirmation');
+    await confirm(onlyS);
+    const after=await state();
+    const variants=after.products.filter(row=>row.name===name);
+    assert.equal(variants.length,2);
+    assert.equal(variants.find(row=>row.size==='S').inventory_status,'active');
+    assert.equal(variants.find(row=>row.size==='L').inventory_status,'inactive');
+    assert.equal(Number(variants.find(row=>row.size==='L').stock_available),1);
+  });
+
+  await check('universal draft: a stock query during revision preserves the proposal and can be followed by a correction', async () => {
+    const {product}=await seed();
+    const ctx={...context(),permissions:[...context().permissions,'inventory:read']};
+    const entry={itemId:'stock',type:'stock.receive',target:{kind:'existing',skuId:product.id},quantity:{value:1,unit:'unit'}};
+    const initial=await prepare({requestId:id(),text},provider(model([entry])),ctx);
+    const before=await state(),reply='Consultá el inventario';
+    const query={ok:true,json:{contractVersion:1,kind:'query',queries:[{itemId:'query',type:'inventory.query',selector:{kind:'ids',ids:[product.id]}}],evidence:[{itemId:'query',quote:reply}]}};
+    const inspected=await db.replyUniversalDraft(initial.draftId,{requestId:id(),version:initial.version,text:reply},ctx,{complete:provider(query).complete});
+    assert.equal(inspected.status,'awaiting_clarification');assert.match(inspected.question,/Draft SKU/);
+    assert.deepEqual(inspected.plan,initial.plan);assert.deepEqual(inspected.review,initial.review);
+    assert.deepEqual(await state(),before);
+    const corrected=await db.replyUniversalDraft(initial.draftId,{requestId:id(),version:inspected.version,text:correctionText},ctx,{complete:provider(patchModel()).complete});
+    assert.equal(corrected.status,'awaiting_confirmation');assert.equal(corrected.plan.actions[0].quantity.value,4);
+    const applied=await confirm(corrected,ctx);
+    assert.equal(applied.status,'applied');
+    assert.equal(Number((await state()).products.find(row=>row.id===product.id).stock_available),6);
+  });
+
   await check('universal draft: ready mixed preview is effect free and concurrent confirmation stores exact effects and frozen receipts once', async () => {
     const fixture = await seed(), fake = provider(model(actions(fixture))), request = { requestId: id(), text };
     await sql.query("UPDATE products SET name='River',product_type='Camiseta',product_model='Titular',size='M' WHERE owner_phone=$1 AND id=$2",[owner,fixture.product.id]);

@@ -18,7 +18,7 @@ test('every operation rejection gives a cause and a concrete next action without
     ['REVISION_MISMATCH', /datos cambiaron/, /valores actuales/],
     ['INSUFFICIENT_STOCK', /no hay suficientes unidades/, /stock actual/],
     ['SKU_NOT_FOUND', /no existe o no pertenece/, /nombre exacto/],
-    ['SKU_INACTIVE', /dado de baja/, /producto activo/],
+    ['SKU_INACTIVE', /desactivado/, /reactivá.*panel.*historial/],
     ['SKU_HAS_RESERVATIONS', /unidades reservadas/, /resolvelas/],
     ['PAYMENT_EXCEEDS_DEBT', /supera la deuda/, /consultá su saldo/],
     ['CLIENT_HAS_BALANCE', /tiene saldo/, /resolvé o transferí/],

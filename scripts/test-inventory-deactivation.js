@@ -51,7 +51,7 @@ for (const type of ['stock.receive', 'stock.sell', 'stock.reserve', 'stock.adjus
       : type === 'sku.deactivate' ? { reason: 'Retirado' } : { quantity: { value: 1, unit: 'box' } };
   throws(() => planInventoryOperation(plan([{ itemId: 'one', type, target: action().target, ...fields }]), [inactive]), 'SKU_INACTIVE');
 }
-throws(() => planInventoryOperation(plan([{ itemId: 'new', type: 'stock.receive', target: { kind: 'new', sku: { name: inactive.name, unit: inactive.unit } }, quantity: { value: 1, unit: 'box' } }]), [inactive], { createId: () => 'replacement' }), 'DUPLICATE_SKU_IDENTITY');
+throws(() => planInventoryOperation(plan([{ itemId: 'new', type: 'stock.receive', target: { kind: 'new', sku: { name: inactive.name, unit: inactive.unit } }, quantity: { value: 1, unit: 'box' } }]), [inactive], { createId: () => 'replacement' }), 'SKU_INACTIVE');
 const batchSource = [product(), product({ id: 'reserved', name: 'Reserved', stockReserved: 1 })];
 const batchBefore = JSON.stringify(batchSource);
 throws(() => planInventoryOperation(plan([action(), action({ itemId: 'two', target: { ...action().target, skuId: 'reserved' } })]), batchSource), 'SKU_HAS_RESERVATIONS');

@@ -3,6 +3,7 @@ import { productIdentity } from './inventoryOperations.js';
 
 const label = sku => `«${sku.name}»${sku.size ? ` (variante ${sku.size})` : ''}`;
 const priceLabel = price => price ? `${price.amount} ${price.currency} (${({initialize:'inicializar',set:'reemplazar',preserve:'conservar'})[price.policy]})` : 'sin precio solicitado';
+const inactiveQuestion = sku => `El producto ${label(sku)} ya existe, pero está desactivado. Para usarlo, cancelá este borrador y reactivá el producto desde el panel de inventario, conservando su stock e historial. Después volvé a enviar la operación. Si es otro producto, ¿qué característica lo diferencia?`;
 
 /** Normalize validated new-product receipts BEFORE freezing a conversation draft.
  * Exact domain identities only; never fuzzy matching or confirmation-time repair.
@@ -12,6 +13,7 @@ const priceLabel = price => price ? `${price.amount} ${price.currency} (${({init
 export function prepareInventoryReceiptDraft(plan, evidence, products, sourceText, { consolidate = true } = {}) {
   const quotes = new Map(evidence.map(item => [item.itemId, item.quote]));
   const catalog = new Map();
+  const byId = new Map(products.map(product => [product.id, product]));
   for (const product of products) {
     const identity = productIdentity(product);
     if (!catalog.has(identity)) catalog.set(identity, product);
@@ -19,6 +21,8 @@ export function prepareInventoryReceiptDraft(plan, evidence, products, sourceTex
   const actions = [], seen = new Map(), aliases = new Map();
   let block = 0, mergedCount = 0;
   for (const action of plan.actions) {
+    const selected = action.target?.kind === 'existing' ? byId.get(action.target.skuId) : null;
+    if (selected?.status === 'inactive') return { question: inactiveQuestion(selected) };
     if (action.type !== 'stock.receive' || action.target.kind === 'created') block++;
     if (!action.target || action.target.kind !== 'new' || !/^(stock\.|sku\.)/.test(action.type)) {
       actions.push(action);
@@ -26,6 +30,7 @@ export function prepareInventoryReceiptDraft(plan, evidence, products, sourceTex
     }
     const sku = action.target.sku, identity = productIdentity(sku);
     if (catalog.has(identity)) {
+      if (catalog.get(identity).status === 'inactive') return { question: inactiveQuestion(sku) };
       return { question: `El producto ${label(sku)} ya existe en el inventario. ¿Querés sumar las unidades a ese producto en lugar de crear otro igual?` };
     }
     const prior = seen.get(identity);

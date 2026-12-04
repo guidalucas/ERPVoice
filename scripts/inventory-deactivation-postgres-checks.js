@@ -192,7 +192,7 @@ export async function runInventoryDeactivationChecks({ db, sql, check }) {
     await assert.rejects(db.applyActionsToDatabase([{ type: 'update_pedido', productName: name, estado: 'conseguido' }], 'Pedido conseguido', a,
       { messageId: 'deactivate-legacy-inactive-order' }), { code: 'SKU_INACTIVE' });
     assert.deepEqual(await row(id), inactive);
-    await assert.rejects(db.executeInventoryOperation(plan('deactivate-duplicate-receive', [{ itemId: 'new', type: 'stock.receive', target: { kind: 'new', sku: { name, unit: 'box' } }, quantity: { value: 1, unit: 'box' } }]), context()), { code: 'DUPLICATE_SKU_IDENTITY' });
+    await assert.rejects(db.executeInventoryOperation(plan('deactivate-duplicate-receive', [{ itemId: 'new', type: 'stock.receive', target: { kind: 'new', sku: { name, unit: 'box' } }, quantity: { value: 1, unit: 'box' } }]), context()), { code: 'SKU_INACTIVE' });
     for (const type of ['stock.receive', 'stock.sell', 'stock.reserve', 'stock.adjust', 'sku.update']) {
       const fields = type === 'stock.adjust' ? { balances: { available: 1 }, reason: 'Conteo' }
         : type === 'sku.update' ? { changes: { price: 0 }, reason: 'Precio' } : { quantity: { value: 1, unit: 'box' } };

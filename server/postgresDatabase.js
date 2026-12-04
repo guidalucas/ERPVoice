@@ -1442,7 +1442,9 @@ const interpretUniversalDraft = async (text,draftId,context,options,clarificatio
     const observedAt=(await client.query('SELECT CURRENT_TIMESTAMP AS observed_at')).rows[0].observed_at.toISOString();
     const owners=[getOwnerPhoneVariants(context.businessId)],catalog={};
     // Use stored identities, never presentation-normalized product metadata.
-    catalog.products=(await client.query("SELECT * FROM products WHERE owner_phone=ANY($1) AND inventory_status='active' ORDER BY id",owners)).rows.map(inventoryRowToProduct);
+    const products=(await client.query('SELECT * FROM products WHERE owner_phone=ANY($1) ORDER BY id',owners)).rows.map(inventoryRowToProduct);
+    catalog.products=products.filter(product=>product.status==='active');
+    catalog.inactiveProducts=products.filter(product=>product.status==='inactive');
     catalog.clients=(await client.query('SELECT * FROM clients WHERE owner_phone=ANY($1) ORDER BY id',owners)).rows.map(rowToClient);
     catalog.proveedores=(await client.query('SELECT * FROM proveedores WHERE owner_phone=ANY($1) ORDER BY id',owners)).rows.map(rowToProveedor);
     catalog.pedidos=(await client.query('SELECT * FROM pedidos WHERE owner_phone=ANY($1) ORDER BY id',owners)).rows.map(rowToPedido);

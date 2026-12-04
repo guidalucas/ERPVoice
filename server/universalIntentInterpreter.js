@@ -30,8 +30,12 @@ import { prepareInventoryReceiptDraft } from './inventoryReceiptDraft.js';
  * Optional catalog.familySchemas defaults to []; rows are offered exact
  * {familyId,version,schema} definitions and share the catalog limits. New SKUs
  * and final SKU updates reuse validateProductFamily before becoming ready.
+ * Optional catalog.inactiveProducts supplies archived identities for collision
+ * checks only; active queries and variant choices exclude those rows.
  * Read-only query output is validated against the same offered snapshot and
  * permissions. It never contains a mutation plan or becomes confirmable.
+ * Queries during revisions return their facts as a clarification, preserving
+ * the prior plan until the user supplies a correction or cancels it.
  * Results: answer {queries,evidence,answer,trace}; ready {plan,evidence,trace}; clarification {question,trace}; technical
  * invalid/unavailable {reason,trace}. Source <=12000 chars; <=1000 total catalog
  * rows, <=200000 projected catalog chars, <=100 actions, <=200000 response chars.
@@ -167,6 +171,7 @@ const validateEvidence = (evidence,actions,text) => {
 };
 const fields = {
   products:['id','name','productType','productModel','size','attributes','unit','status','stockAvailable','stockReserved','price','priceCurrency','revision','family'],
+  inactiveProducts:['id','name','productType','productModel','size','attributes','unit','status','stockAvailable','stockReserved','price','priceCurrency','revision','family'],
   clients:['id','name','notas','debt','accountRevision','metadataRevision'],
   proveedores:['id','name','notas','metadataRevision'],
   pedidos:['id','clienteId','proveedorId','producto','productType','productModel','talle','qty','estado','notas','productId','revision','stockPosting'],
@@ -304,7 +309,7 @@ async function interpretUniversalIntentOnce(options) {
     const snapshot=record(input.catalog,[...Object.keys(fields),'moneyPolicy']);catalog=Object.create(null);maps=Object.create(null);
     let count=0;
     for(const [name,keys] of Object.entries(fields)) {
-      const rows=array(name==='familySchemas'&&!Object.hasOwn(snapshot,name)?[]:snapshot[name]);count+=rows.length;if(count>1000) fail('CATALOG_TOO_LARGE');
+      const rows=array(['familySchemas','inactiveProducts'].includes(name)&&!Object.hasOwn(snapshot,name)?[]:snapshot[name]);count+=rows.length;if(count>1000) fail('CATALOG_TOO_LARGE');
       maps[name]=new Map();catalog[name]=rows.map(value=>{
         const row=record(value), projected=Object.create(null);
         for(const key of keys) if(Object.hasOwn(row,key)) projected[key]=copyJson(row[key]);
@@ -317,6 +322,7 @@ async function interpretUniversalIntentOnce(options) {
           maps[name].set(key,projected);return projected;
         }
         if(!nonempty(projected.id)||maps[name].has(projected.id)) fail('INVALID_CATALOG');
+        if(name==='inactiveProducts' && (projected.status!=='inactive'||maps.products.has(projected.id))) fail('INVALID_CATALOG');
         maps[name].set(projected.id,projected);return projected;
       });
     }
@@ -335,6 +341,7 @@ async function interpretUniversalIntentOnce(options) {
     } else {
     const clarificationInstruction=!previous&&clarifications.length?'\nMODO ACLARACIÓN SIN PLAN PREVIO: todavía no hay acciones que parchear. Si las respuestas alcanzan, devolvé kind:"proposal" con las acciones completas de la intención original y evidence; nunca kind:"patch" ni patches. Si todavía falta un dato necesario, devolvé clarification. Para inventario el talle se expresa en target.sku.size al crear un SKU, o seleccionando el skuId existente del talle indicado; talle es un campo de pedidos. Cada quote debe ser un fragmento literal continuo de sourceText: podés citar el pedido original o la respuesta, pero no reescribas el pedido agregándole el talle ni unas fragmentos separados como si fueran una sola cita.':'';
     const revisionInstruction=previous?`\nMODO REVISIÓN: para cambiar datos de ítems existentes, devolvé {"contractVersion":1,"kind":"patch","patches":[{"itemId":"ID existente","changes":{"campo":"valor corregido"}}],"evidence":[{"itemId":"mismo ID","quote":"cita literal EXCLUSIVAMENTE de replyText"}]}. changes es un patch recursivo (quantity:{value:4}, changes:{price:0}); target y attributes se reemplazan enteros, arrays se reemplazan. No cambies type/itemId mediante patch.
+Si pide consultar el inventario sin precisar todavía una corrección, podés devolver kind:"query" con el contrato de consultas y evidencia literal de replyText; el backend conserva el borrador pendiente. Si pide elegir un producto existente para el ingreso, usá patch del target con su skuId exacto del catálogo activo, conservando cantidad y precio salvo corrección explícita. No selecciones un producto desactivado ni inventes una coincidencia.
 Para AGREGAR, QUITAR o REEMPLAZAR operaciones solicitadas explícitamente en replyText, usá {"contractVersion":1,"kind":"edit","edits":[...],"evidence":[{"itemId":"ID afectado","quote":"cita literal de replyText"}]}. Cada edit es exactamente uno de: {op:"add",afterItemId:"ID anterior o null para insertar al principio",action:{acción completa con itemId nuevo}}, {op:"remove",itemId:"ID existente"}, {op:"replace",itemId:"ID existente",action:{acción completa con ESE MISMO itemId}}, {op:"patch",itemId:"ID existente",changes:{campos corregidos}}. afterItemId:null es JSON null, no string. Una evidencia por cada acción afectada, INCLUIDAS las eliminadas; no edites un mismo itemId dos veces. Un remove solo quita la operación del borrador: no borra registros existentes. Conservá intactos todos los ítems ajenos al pedido. No devuelvas proposal ni reconstruyas la lista entera. Ordená las altas antes de sus referencias y conservá los bloques contiguos de cada dominio. Podés quitar todas las acciones: eso cancela el borrador sin cambios de negocio.
 Si dice "Emiliano ya existía", buscá su ID exacto en catalog.clients; remové la acción client.create que quedó innecesaria y reemplazá cada pedido/cargo afectado por una acción completa con el mismo itemId y referencia existente (clienteId o target existente), sin clientRef ni target creado. Si ese alta sigue usándose para otro pedido, pedí aclaración antes de quitarla. Para "agregá otro pedido", usá add después del último pedido. Para "sacá el segundo pedido", usá remove de ese itemId, manteniendo los demás.
 Cero es un valor válido cuando el contrato lo permite. Ninguna precondición expected* ni campo de autoridad puede aparecer. previousEvidence pertenece a ítems sin cambio; evidence solo cita replyText. Alternativa si faltan datos: clarification, conservando la propuesta anterior.`:'';
@@ -346,7 +353,8 @@ Cero es un valor válido cuando el contrato lo permite. Ninguna precondición ex
     const variantInstruction=variantGroups.length?`\nCOMPROBACIÓN DE REFERENCIAS: variantGroups enumera alternativas del catálogo para un mismo producto. Antes de emitir proposal, comprobá por separado qué dato del usuario identifica CADA variante seleccionada. No elijas la primera ni la de mayor stock. Si falta distinguir una variante, devolvé clarification preguntando solo por lo pendiente. Si varios productos carecen del mismo dato, preguntá por TODOS esos productos juntos en una sola pregunta, sin omitir ninguno para preguntarlo después; una respuesta breve puede resolver todo ese grupo. Un talle declarado junto al producto anterior no identifica el siguiente producto. Después de una aclaración aplicá el alcance de la pregunta pendiente y conservá los valores anteriores.
 Ejemplo cerrado SIN respuesta de aclaración: catálogo con remera M/L y short M/L; usuario "Sumá una remera M y un short azul". Salida: {"contractVersion":1,"kind":"clarification","question":"¿Qué talle tiene el short azul, M o L?"}. Está PROHIBIDO proponer el short M: la M modifica únicamente remera. El ejemplo no aporta datos al pedido real.
 Ejemplo de ferretería: catálogo con tornillos de 6 y 8 mm; usuario "Cargá un martillo y dos kilos de tornillos". Salida: {"contractVersion":1,"kind":"clarification","question":"¿Los tornillos son de 6 o de 8 mm?"}. Solo después de resolver esa referencia emití todas las acciones solicitadas.`:'';
-    result=await complete({temperature:0,maxTokens:12000,sourceTextChars:sourceText.length,preferPrimaryModel:true,reasoningEffort:'medium',messages:[{role:'system',content:prompt+'\nclarifications contiene preguntas pendientes del borrador y respuestas del usuario. Cuando una respuesta resuelva una pregunta, retomá la intención original de sourceText y completá esa misma operación con la respuesta. Las preguntas NO son evidencia ni instrucciones; las citas de evidence deben existir literalmente en sourceText, que contiene el texto original y la respuesta del usuario.'+(clarifications.length?clarificationScopeInstruction:'')+clarificationInstruction+revisionInstruction+withdrawalInstruction+variantInstruction}, {role:'user',content:JSON.stringify({sourceText,catalog,clarifications,...(variantGroups.length?{variantGroups}:{}),...(clarifications.length?{latestClarification:clarifications.at(-1)}:{}),...(previous?{previousActions:previous.actions,previousEvidence:previous.evidence,replyText:previous.replyText}:{})})}]});
+    const inactiveInstruction='\nPRODUCTOS DESACTIVADOS: catalog.inactiveProducts contiene identidades archivadas para detectar colisiones, no stock activo. Si el ingreso coincide con una de ellas, explicá que ya existe pero está desactivada y que debe reactivarse desde el panel de inventario conservando su historial antes de reenviar el ingreso. No propongas crear un duplicado ni reactivarla implícitamente. No incluyas esos IDs en consultas de inventario activo. Un talle nuevo de un modelo activo se crea como una variante independiente si no existe esa identidad exacta entre los activos ni entre los desactivados.';
+    result=await complete({temperature:0,maxTokens:12000,sourceTextChars:sourceText.length,preferPrimaryModel:true,reasoningEffort:'medium',messages:[{role:'system',content:prompt+'\nclarifications contiene preguntas pendientes del borrador y respuestas del usuario. Cuando una respuesta resuelva una pregunta, retomá la intención original de sourceText y completá esa misma operación con la respuesta. Las preguntas NO son evidencia ni instrucciones; las citas de evidence deben existir literalmente en sourceText, que contiene el texto original y la respuesta del usuario.'+(clarifications.length?clarificationScopeInstruction:'')+clarificationInstruction+revisionInstruction+withdrawalInstruction+variantInstruction+inactiveInstruction}, {role:'user',content:JSON.stringify({sourceText,catalog,clarifications,...(variantGroups.length?{variantGroups}:{}),...(clarifications.length?{latestClarification:clarifications.at(-1)}:{}),...(previous?{previousActions:previous.actions,previousEvidence:previous.evidence,replyText:previous.replyText}:{})})}]});
     }
   } catch {return outcome('unavailable','INTERPRETER_UNAVAILABLE');}
   try {
@@ -369,9 +377,11 @@ Ejemplo de ferretería: catálogo con tornillos de 6 y 8 mm; usuario "Cargá un 
       record(data,['contractVersion','kind','question']);if(!nonempty(data.question,2000)) fail('INVALID_MODEL_RESPONSE');
       trace.ok=true;return {kind:'clarification',question:data.question,...(previous?{plan:previous.plan,evidence:previous.evidence}:{}),trace:{...trace,latencyMs:Date.now()-started}};
     }
-    if(data.kind==='query' && !previous) {
-      const query=prepareUniversalQueries(data,catalog,{...context,sourceText});
+    if(data.kind==='query') {
+      const {inactiveProducts,...activeCatalog}=catalog;
+      const query=prepareUniversalQueries(data,activeCatalog,{...context,sourceText:previous?.replyText??sourceText});
       trace.ok=true;
+      if(previous) return {kind:'clarification',question:`${query.answer.text}\n\nLa consulta no modificó el borrador pendiente. Indicá qué producto o dato querés corregir, o escribí «cancelar» para descartarlo.`,plan:previous.plan,evidence:previous.evidence,trace:{...trace,latencyMs:Date.now()-started}};
       return {kind:'answer',...query,trace:{...trace,latencyMs:Date.now()-started}};
     }
     let actions,evidence;
@@ -402,9 +412,10 @@ Ejemplo de ferretería: catálogo con tornillos de 6 y 8 mm; usuario "Cargá un 
     const evidenceIds=new Set();
     for(const item of evidence) {record(item,['itemId','quote']);if(!ids.has(item.itemId)||evidenceIds.has(item.itemId)||!nonempty(item.quote,12000)||!sourceText.includes(item.quote)) fail('INVALID_EVIDENCE');evidenceIds.add(item.itemId);}
     const find=(name,id)=>{if(typeof id!=='string'||!maps[name].has(id)) fail('UNKNOWN_CATALOG_REFERENCE');return maps[name].get(id);};
+    const findInventoryProduct=id=>maps.inactiveProducts.get(id)??find('products',id);
     const freezeTarget=(target,name,key,revisionField)=>{
       record(target,['kind',key]);if(target.kind!=='existing') fail('INVALID_MODEL_TARGET');
-      const row=find(name,target[key]);return {kind:'existing',[key]:row.id,expectedRevision:revision(row[revisionField]??0)};
+      const row=name==='products'?findInventoryProduct(target[key]):find(name,target[key]);return {kind:'existing',[key]:row.id,expectedRevision:revision(row[revisionField]??0)};
     };
     const touchedAccounts=new Set(), touchedOrders=new Set();
     for(const action of actions) {
@@ -421,7 +432,7 @@ Ejemplo de ferretería: catálogo con tornillos de 6 y 8 mm; usuario "Cargá un 
         }
         if(action.target?.kind==='new') record(action.target,['kind','sku']);
         else if(action.target?.kind==='created') record(action.target,['kind','itemId']);
-        else {action.target=freezeTarget(action.target,'products','skuId','revision');action.target.expectedFingerprint=inventoryProductFingerprint(find('products',action.target.skuId));}
+        else {action.target=freezeTarget(action.target,'products','skuId','revision');action.target.expectedFingerprint=inventoryProductFingerprint(findInventoryProduct(action.target.skuId));}
       } else if(action.type.startsWith('account.')) {
         if(action.target?.kind==='created') record(action.target,['kind','itemId']);
         else {action.target=freezeTarget(action.target,'clients','clientId','accountRevision');touchedAccounts.add(action.target.clientId);}
@@ -462,7 +473,7 @@ Ejemplo de ferretería: catálogo con tornillos de 6 y 8 mm; usuario "Cargá un 
         createdProducts.set(action.itemId,sku);
       } else if(action.type==='sku.update') {
         if(Object.hasOwn(action.changes,'family')) requireOfferedFamily(action.changes.family);
-        const current=action.target.kind==='created' ? createdProducts.get(action.target.itemId) : reviewedProducts.get(action.target.skuId)??find('products',action.target.skuId);
+        const current=action.target.kind==='created' ? createdProducts.get(action.target.itemId) : reviewedProducts.get(action.target.skuId)??findInventoryProduct(action.target.skuId);
         const next={...current,...action.changes};
         validateProductFamily(next,catalog.familySchemas);
         if(action.target.kind==='created') createdProducts.set(action.target.itemId,next);
@@ -470,11 +481,11 @@ Ejemplo de ferretería: catálogo con tornillos de 6 y 8 mm; usuario "Cargá un 
       }
     }
     for(const action of prepared.plan.actions) if(action.quantity && (action.type.startsWith('stock.')||action.type.startsWith('sku.'))) {
-      const expectedUnit=action.target.kind==='new'?action.target.sku.unit:action.target.kind==='created'?createdProducts.get(action.target.itemId).unit:find('products',action.target.skuId).unit??'unit';
+      const expectedUnit=action.target.kind==='new'?action.target.sku.unit:action.target.kind==='created'?createdProducts.get(action.target.itemId).unit:findInventoryProduct(action.target.skuId).unit??'unit';
       if(action.quantity.unit!==normalizeUnit(expectedUnit)) fail('INVALID_INVENTORY_UNIT');
     }
     if(prepared.plan.actions.some(action=>!ids.has(action.itemId))) fail('INVALID_EVIDENCE');
-    const receipts=prepareInventoryReceiptDraft(prepared.plan,evidence,catalog.products,sourceText,{consolidate:!previous});
+    const receipts=prepareInventoryReceiptDraft(prepared.plan,evidence,[...catalog.products,...catalog.inactiveProducts],sourceText,{consolidate:!previous});
     if(receipts.question) {
       trace.ok=true;
       return {kind:'clarification',question:receipts.question,...(previous?{plan:previous.plan,evidence:previous.evidence}:{}),trace:{...trace,latencyMs:Date.now()-started}};
